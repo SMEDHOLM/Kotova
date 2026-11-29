@@ -1,8 +1,25 @@
+export type Qualification = 'Avainkohde' | 'Työturvallisuuskortti' | 'Elintarvikehygienia';
+
 export type UserRole = 'manager' | 'cleaner';
 
-export type ShiftStatus = 'open' | 'assigned' | 'sick_leave' | 'done';
+export type ShiftStatus =
+  | 'sick_leave'
+  | 'open'
+  | 'assigned'
+  | 'on_the_way'
+  | 'in_progress'
+  | 'done';
+export type ShiftClockAction = 'start' | 'pause' | 'resume';
+export type ShiftClockEventAction = ShiftClockAction | 'on_the_way';
 
 export type FilterTab = 'all' | 'exceptions' | 'active' | 'done';
+
+export interface Worker {
+  id: string;
+  name: string;
+  qualifications: Qualification[];
+  shiftIds: string[];
+}
 
 export interface Profile {
   id: string;
@@ -10,26 +27,50 @@ export interface Profile {
   role: UserRole;
 }
 
-export interface CleanerProfile {
-  id: string;
-  full_name: string;
-}
-
 export interface Shift {
   id: string;
   title: string;
   address: string;
-  assigned_to: string | null;
+  date: string;
+  startTime: string; // "HH:MM"
+  endTime: string;   // "HH:MM"
+  hours: number;
+  overtimeAllowed: boolean;
+  assignedWorkerId: string | null;
+  comment?: string;
+  absentWorkerName?: string;
+  issueReport?: string;
+  issueReportedBy?: string;
+  startedAt: string | null;
+  pausedAt: string | null;
   status: ShiftStatus;
-  created_at: string;
+}
+
+export interface ShiftClockEvent {
+  id: number;
+  shiftId: string;
+  actorId: string;
+  action: ShiftClockEventAction;
+  createdAt: string;
+}
+
+export interface ReplacementCandidate {
+  worker: Worker;
+  score: number;
+  dailyHoursAfter: number;
+  hasOverlap: boolean;
+  reasons: string[];
+}
+
+export interface ConflictCheckResult {
+  hasOverlap: boolean;
+  dailyHoursAfter: number;
+  exceedsEightHours: boolean;
+  warnings: string[];
 }
 
 export interface LogEntry {
   id: string;
   time: string;
   message: string;
-}
-
-export interface CleanerWorkloadItem extends CleanerProfile {
-  activeShiftsCount: number;
 }

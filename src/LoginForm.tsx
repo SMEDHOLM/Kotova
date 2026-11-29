@@ -12,15 +12,19 @@ export default function LoginForm() {
     setErrorMsg('');
     setSubmitting(true);
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
 
-    setSubmitting(false);
-
-    if (error) {
-      setErrorMsg(error.message);
+      if (error) {
+        setErrorMsg(error.message);
+      }
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Kirjautuminen epäonnistui.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
