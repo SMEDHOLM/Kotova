@@ -34,6 +34,11 @@ import type {
 } from './types/shifts';
 import LoginForm from './LoginForm';
 import { supabase, type Database } from './supabaseClient';
+import {
+  countWeeklyExceptions,
+  getReportedProblemShiftIds,
+  isShiftException,
+} from './shiftExceptions';
 
 type ProfileRow = Database['public']['Tables']['profiles']['Row'];
 type ShiftRow = Database['public']['Tables']['shifts']['Row'];
@@ -898,25 +903,14 @@ export default function App() {
   const weekEnd = weekDates[weekDates.length - 1];
 
   const shiftsWithReportedProblems = useMemo(
-    () =>
-      new Set([
-        ...shifts.filter((shift) => shift.issueReport).map((shift) => shift.id),
-        ...shiftClockEvents
-          .filter((event) => event.action === 'issue_report')
-          .map((event) => event.shiftId),
-      ]),
+    () => getReportedProblemShiftIds(shifts, shiftClockEvents),
     [shifts, shiftClockEvents]
   );
 
   const kpi = useMemo(() => {
     const weekShifts = shifts.filter((shift) => weekDates.includes(shift.date));
     const total = weekShifts.length;
-    const exceptions = weekShifts.filter(
-      (shift) =>
-        shift.status === 'sick_leave' ||
-        shift.status === 'open' ||
-        shiftsWithReportedProblems.has(shift.id)
-    ).length;
+    const exceptions = countWeeklyExceptions(shifts, weekDates, shiftsWithReportedProblems);
     const active = weekShifts.filter(
       (s) =>
         s.status === 'assigned' ||
@@ -934,9 +928,7 @@ export default function App() {
       if (!isManager && s.assignedWorkerId !== session?.user.id) return false;
       if (
         filterTab === 'exceptions' &&
-        s.status !== 'sick_leave' &&
-        s.status !== 'open' &&
-        !shiftsWithReportedProblems.has(s.id)
+        !isShiftException(s, shiftsWithReportedProblems)
       ) {
         return false;
       }

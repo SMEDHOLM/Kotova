@@ -95,6 +95,8 @@ src/
     ManagerDashboard.tsx     Manager shift form and replacement search
     CleanerShiftActions.tsx  Cleaner work controls and problem-report form
   LoginForm.tsx              Supabase email/password sign-in
+  shiftExceptions.ts         Shared exception filtering and weekly count logic
+  shiftExceptions.test.ts    Unit tests for issue reports and exception counts
   supabaseClient.ts          Supabase client and TypeScript database types
   types/shifts.ts            Shared application types
 supabase/
@@ -108,5 +110,6 @@ supabase/
 npm run dev       # Start Vite in development mode
 npm run build     # Type-check and create a production build
 npm run lint      # Run ESLint
+npm test          # Run the focused shift exception tests
 npm run preview   # Serve the production build locally
 ```
