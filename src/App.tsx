@@ -1,5 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
+import CleanerShiftActions, { CleanerIssueReportForm } from './components/CleanerShiftActions';
+import ManagerDashboard from './components/ManagerDashboard';
 import {
   AlertTriangle,
   CalendarDays,
@@ -11,12 +13,8 @@ import {
   LogOut,
   MapPin,
   MessageSquareWarning,
-  Pause,
   Pencil,
-  Play,
   Plus,
-  ShieldAlert,
-  Sparkles,
   Trash2,
   UserCheck,
   UserMinus,
@@ -37,85 +35,21 @@ import type {
 import LoginForm from './LoginForm';
 import { supabase, type Database } from './supabaseClient';
 
+type ProfileRow = Database['public']['Tables']['profiles']['Row'];
+type ShiftRow = Database['public']['Tables']['shifts']['Row'];
+type ShiftClockEventRow = Database['public']['Tables']['shift_clock_events']['Row'];
+
 const ALL_QUALIFICATIONS: Qualification[] = [
   'Avainkohde',
   'Työturvallisuuskortti',
   'Elintarvikehygienia',
 ];
 
-function timeToMinutes(hhmm: string): number {
-  const [h, m] = hhmm.split(':').map(Number);
-  return h * 60 + m;
-}
-
-function calculateShiftHours(startTime: string, endTime: string): number {
-  const durationMinutes = timeToMinutes(endTime) - timeToMinutes(startTime);
-  return durationMinutes > 0 ? Math.round((durationMinutes / 60) * 100) / 100 : 0;
-}
-
-function formatHours(hours: number): string {
-  return hours.toLocaleString('fi-FI', { maximumFractionDigits: 2 });
-}
-
-function overlaps(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
-  return timeToMinutes(aStart) < timeToMinutes(bEnd) && timeToMinutes(bStart) < timeToMinutes(aEnd);
-}
-
-function formatTimeNow(): string {
-  return new Date().toLocaleTimeString('fi-FI', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
-
-function formatLocalDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function getWeekStart(dateString: string): string {
-  const date = new Date(`${dateString}T12:00:00`);
-  date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
-  return formatLocalDate(date);
-}
-
-function addDays(dateString: string, days: number): string {
-  const date = new Date(`${dateString}T12:00:00`);
-  date.setDate(date.getDate() + days);
-  return formatLocalDate(date);
-}
-
-function formatDateLabel(dateString: string, options?: Intl.DateTimeFormatOptions): string {
-  return new Date(`${dateString}T12:00:00`).toLocaleDateString('fi-FI', options);
-}
-
-type ProfileRow = Database['public']['Tables']['profiles']['Row'];
-type ShiftRow = Database['public']['Tables']['shifts']['Row'];
-type ShiftClockEventRow = Database['public']['Tables']['shift_clock_events']['Row'];
-
-const SHIFT_CLOCK_ACTION_LABELS: Record<ShiftClockEvent['action'], string> = {
-  start: 'Aloitti vuoron',
-  pause: 'Keskeytti työn',
-  resume: 'Jatkoi työtä',
-  on_the_way: 'Ilmoitti olevansa matkalla',
-};
-
-const SHIFT_STATUS_LABELS: Record<ShiftStatus, string> = {
-  open: 'Avoin',
-  assigned: 'Määrätty',
-  on_the_way: 'Matkalla',
-  in_progress: 'Työ käynnissä',
-  sick_leave: 'Sairauspoissaolo',
-  done: 'Valmis',
-};
-
 function isQualification(value: string): value is Qualification {
   return ALL_QUALIFICATIONS.includes(value as Qualification);
 }
 
+// Convert database rows into the client-facing shift model.
 function mapShiftRow(row: ShiftRow): Shift {
   return {
     id: row.id,
@@ -131,6 +65,7 @@ function mapShiftRow(row: ShiftRow): Shift {
     absentWorkerName: row.absent_worker_name ?? undefined,
     issueReport: row.issue_report ?? undefined,
     issueReportedBy: row.issue_reported_by ?? undefined,
+    issueReportedAt: row.issue_reported_at ?? undefined,
     startedAt: row.started_at,
     pausedAt: row.paused_at,
     status: row.status,
@@ -143,11 +78,88 @@ function mapShiftClockEventRow(row: ShiftClockEventRow): ShiftClockEvent {
     shiftId: row.shift_id,
     actorId: row.actor_id,
     action: row.action,
+    details: row.details,
     createdAt: row.created_at,
   };
 }
 
+// Convert database and form time strings into comparable minute counts.
+function timeToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+// Shifts are same-day; invalid or overnight ranges therefore have no positive duration.
+function calculateShiftHours(startTime: string, endTime: string): number {
+  const durationMinutes = timeToMinutes(endTime) - timeToMinutes(startTime);
+  return durationMinutes > 0 ? Math.round((durationMinutes / 60) * 100) / 100 : 0;
+}
+
+// Display numeric hours using the locale used by the Finnish-language interface.
+function formatHours(hours: number): string {
+  return hours.toLocaleString('fi-FI', { maximumFractionDigits: 2 });
+}
+
+// Treat shift intervals as half-open ranges so adjacent shifts do not overlap.
+function overlaps(aStart: string, aEnd: string, bStart: string, bEnd: string): boolean {
+  return timeToMinutes(aStart) < timeToMinutes(bEnd) && timeToMinutes(bStart) < timeToMinutes(aEnd);
+}
+
+// Format local timestamps for transient activity messages.
+function formatTimeNow(): string {
+  return new Date().toLocaleTimeString('fi-FI', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+// Build date-only values from local calendar fields to avoid UTC date shifts.
+function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+// The dashboard week starts on Monday, regardless of the input date's weekday.
+function getWeekStart(dateString: string): string {
+  const date = new Date(`${dateString}T12:00:00`);
+  date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+  return formatLocalDate(date);
+}
+
+// Perform date arithmetic around midday to avoid daylight-saving boundary issues.
+function addDays(dateString: string, days: number): string {
+  const date = new Date(`${dateString}T12:00:00`);
+  date.setDate(date.getDate() + days);
+  return formatLocalDate(date);
+}
+
+// Parse date-only values at midday so timezone offsets do not change the displayed day.
+function formatDateLabel(dateString: string, options?: Intl.DateTimeFormatOptions): string {
+  return new Date(`${dateString}T12:00:00`).toLocaleDateString('fi-FI', options);
+}
+
+const SHIFT_CLOCK_ACTION_LABELS: Record<ShiftClockEvent['action'], string> = {
+  start: 'Aloitti vuoron',
+  pause: 'Keskeytti työn',
+  resume: 'Jatkoi työtä',
+  on_the_way: 'Ilmoitti olevansa matkalla',
+  issue_report: 'Ilmoitti ongelmasta',
+};
+
+const SHIFT_STATUS_LABELS: Record<ShiftStatus, string> = {
+  open: 'Avoin',
+  assigned: 'Määrätty',
+  on_the_way: 'Matkalla',
+  in_progress: 'Työ käynnissä',
+  sick_leave: 'Sairauspoissaolo',
+  done: 'Valmis',
+};
+
 export default function App() {
+  // Session-scoped data is loaded from the authenticated Supabase user.
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [workers, setWorkers] = useState<Worker[]>([]);
@@ -159,8 +171,10 @@ export default function App() {
   const [dataError, setDataError] = useState<string>('');
   const [signingOut, setSigningOut] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  // Prevent a request started for a previous account from replacing the active account's data.
   const activeUserIdRef = useRef<string | null>(null);
 
+  // Dashboard navigation and temporary form state.
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [replacementShiftId, setReplacementShiftId] = useState<string | null>('s1');
   const [showNewShiftForm, setShowNewShiftForm] = useState<boolean>(false);
@@ -173,6 +187,7 @@ export default function App() {
   const shiftFormRef = useRef<HTMLElement | null>(null);
   const shiftTitleInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Controlled values for creating or editing a shift.
   const [newTitle, setNewTitle] = useState<string>('');
   const [newAddress, setNewAddress] = useState<string>('');
   const [newDate, setNewDate] = useState<string>(() => formatLocalDate(new Date()));
@@ -182,6 +197,7 @@ export default function App() {
   const [newShiftComment, setNewShiftComment] = useState<string>('');
   const [newWorkerId, setNewWorkerId] = useState<string>('');
   const isManager = profile?.role === 'manager';
+  // Reuse existing values as suggestions while still allowing managers to enter new ones.
   const existingProjectNames = useMemo(
     () =>
       Array.from(new Set(shifts.map((shift) => shift.title.trim()).filter(Boolean))).sort(
@@ -199,6 +215,7 @@ export default function App() {
   const calculatedShiftHours = calculateShiftHours(newStartTime, newEndTime);
   const hasInvalidTimeRange = calculatedShiftHours <= 0;
 
+  // These messages are transient client feedback; durable work events are loaded separately.
   const addLog = useCallback((message: string) => {
     setLogs((prev) => [
       { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, time: formatTimeNow(), message },
@@ -206,6 +223,7 @@ export default function App() {
     ]);
   }, []);
 
+  // Load only rows the signed-in role is allowed to see, then derive assignments locally.
   const loadData = useCallback(
     async (silent = false) => {
       if (!session) return;
@@ -234,17 +252,15 @@ export default function App() {
       }
 
       const profilesQuery = supabase
-          .from('profiles')
-          .select('id, full_name, role, qualifications')
-          .eq('role', 'cleaner');
-      const shiftsQuery = supabase
-          .from('shifts')
-          .select(
-            'id, title, address, shift_date, start_time, end_time, hours, overtime_allowed, shift_comment, assigned_to, absent_worker_name, issue_report, issue_reported_by, issue_reported_at, started_at, paused_at, status, created_at'
-          );
+        .from('profiles')
+        .select('id, full_name, role, qualifications')
+        .eq('role', 'cleaner');
+      const shiftsQuery = supabase.from('shifts').select(
+        'id, title, address, shift_date, start_time, end_time, hours, overtime_allowed, shift_comment, assigned_to, absent_worker_name, issue_report, issue_reported_by, issue_reported_at, started_at, paused_at, status, created_at'
+      );
       const shiftClockEventsQuery = supabase
         .from('shift_clock_events')
-        .select('id, shift_id, actor_id, action, created_at')
+        .select('id, shift_id, actor_id, action, details, created_at')
         .order('created_at', { ascending: false })
         .limit(100);
       if (profileRow.role !== 'manager') {
@@ -261,6 +277,7 @@ export default function App() {
         shiftClockEventsQuery.returns<ShiftClockEventRow[]>(),
       ]);
 
+      // Discard results if the user signed out or switched accounts while these requests ran.
       if (activeUserIdRef.current !== session.user.id) return;
 
       setProfile(profileRow);
@@ -297,6 +314,7 @@ export default function App() {
     [session]
   );
 
+  // Restore Supabase auth state and clear account-specific data when it changes.
   useEffect(() => {
     let mounted = true;
 
@@ -330,6 +348,7 @@ export default function App() {
     };
   }, []);
 
+  // Subscribe to the dashboard's source tables for realtime updates.
   useEffect(() => {
     if (!session) return;
 
@@ -357,12 +376,14 @@ export default function App() {
     };
   }, [session, loadData, addLog]);
 
+  // Bring the manager's shift form into view when it opens or changes between create/edit modes.
   useEffect(() => {
     if (!showNewShiftForm) return;
     shiftFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     shiftTitleInputRef.current?.focus({ preventScroll: true });
   }, [showNewShiftForm, editingShiftId]);
 
+  // Sum a worker's scheduled hours, optionally for one day and excluding the shift being edited.
   const getWorkerHours = useCallback(
     (
       workerId: string,
@@ -383,6 +404,7 @@ export default function App() {
     [shifts]
   );
 
+  // Return the same filtered shift set used by hour totals and conflict checks.
   const getWorkerShifts = useCallback(
     (
       workerId: string,
@@ -401,6 +423,7 @@ export default function App() {
     [shifts]
   );
 
+  // Exclude unavailable candidates, then rank eligible workers by remaining daily capacity.
   const evaluateReplacementCandidates = useCallback(
     (targetShift: Shift): ReplacementCandidate[] => {
       const candidates: ReplacementCandidate[] = [];
@@ -451,7 +474,7 @@ export default function App() {
     [getWorkerHours, getWorkerShifts, workers, shifts]
   );
 
-  // Reaaliaikainen konfliktitarkistus uuden vuoron lomakkeelle
+  // Recalculate assignment warnings immediately as the manager edits the schedule.
   const newShiftConflict = useMemo<ConflictCheckResult>(() => {
     if (!newWorkerId) {
       return {
@@ -517,6 +540,7 @@ export default function App() {
     getWorkerShifts,
   ]);
 
+  // Persist the selected replacement and close the candidate panel after success.
   async function handleAssignReplacement(shiftId: string, workerId: string) {
     if (!isManager) return;
     const targetShift = shifts.find((s) => s.id === shiftId);
@@ -549,6 +573,7 @@ export default function App() {
     await loadData(true);
   }
 
+  // Managers may change status directly, but work-related statuses require an assignee.
   async function handleManagerStatusChange(shift: Shift, status: ShiftStatus) {
     if (!isManager || busy || shift.status === status) return;
 
@@ -589,6 +614,7 @@ export default function App() {
     await loadData(true);
   }
 
+  // Record an absence through the manager's update or cleaner's role-checked RPC.
   async function handleReportSickLeave(shiftId: string) {
     const targetShift = shifts.find((s) => s.id === shiftId);
     if (!targetShift) return;
@@ -627,6 +653,7 @@ export default function App() {
     await loadData(true);
   }
 
+  // Mark a shift complete for the manager or its assigned cleaner.
   async function handleMarkDone(shiftId: string) {
     const targetShift = shifts.find((s) => s.id === shiftId);
     if (!targetShift) return;
@@ -650,6 +677,7 @@ export default function App() {
     await loadData(true);
   }
 
+  // Work-clock transitions are validated by the database and recorded in the event log.
   async function handleShiftClockAction(shift: Shift, action: 'start' | 'pause' | 'resume') {
     const canControl =
       action === 'start'
@@ -675,10 +703,10 @@ export default function App() {
       addLog(`Työajan päivittäminen epäonnistui: ${error.message}`);
       return;
     }
-
     await loadData(true);
   }
 
+  // Record the cleaner's travel status through the role-checked status RPC.
   async function handleMarkOnTheWay(shift: Shift) {
     if (
       isManager ||
@@ -700,32 +728,30 @@ export default function App() {
       addLog(`Matkalla-tilan ilmoittaminen epäonnistui: ${error.message}`);
       return;
     }
-
     await loadData(true);
   }
 
-  async function handleReportIssue(shiftId: string) {
-    const report = issueDraft.trim();
-    if (!report || busy) return;
+  // Save the problem report and its event through a role-checked database RPC.
+  async function handleReportIssue(shiftId: string, report: string): Promise<boolean> {
+    if (!report.trim() || busy) return false;
 
     setBusy(true);
     const { error } = await supabase.rpc('report_own_shift_issue', {
       p_shift_id: shiftId,
-      p_issue_report: report,
+      p_issue_report: report.trim(),
     });
     setBusy(false);
 
     if (error) {
       addLog(`Ongelman ilmoittaminen epäonnistui: ${error.message}`);
-      return;
+      return false;
     }
 
-    addLog('Vuoron ongelma ilmoitettu työnjohdolle.');
-    setIssueFormShiftId(null);
-    setIssueDraft('');
     await loadData(true);
+    return true;
   }
 
+  // Reset the controlled form values before starting a new create/edit flow.
   function resetShiftForm() {
     setEditingShiftId(null);
     setNewTitle('');
@@ -738,11 +764,13 @@ export default function App() {
     setNewWorkerId('');
   }
 
+  // Prepare an empty form for a manager-created shift.
   function openNewShiftForm() {
     resetShiftForm();
     setShowNewShiftForm(true);
   }
 
+  // Populate the shared form with the selected shift's current values.
   function openEditShiftForm(shift: Shift) {
     setEditingShiftId(shift.id);
     setNewTitle(shift.title);
@@ -756,6 +784,7 @@ export default function App() {
     setShowNewShiftForm(true);
   }
 
+  // Validate and save a shift, preserving its status when the assignee stays unchanged.
   async function handleSaveShift(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!isManager || !newTitle.trim() || !newAddress.trim()) return;
@@ -829,6 +858,7 @@ export default function App() {
     await loadData(true);
   }
 
+  // Confirm destructive changes before deleting a shift from the shared schedule.
   async function handleDeleteShift(shift: Shift) {
     if (!isManager || busy || !window.confirm(`Poistetaanko vuoro "${shift.title}"?`)) return;
 
@@ -849,6 +879,7 @@ export default function App() {
     await loadData(true);
   }
 
+  // Surface Supabase sign-out failures in the in-app activity area.
   async function handleSignOut() {
     setSigningOut(true);
     const { error } = await supabase.auth.signOut();
@@ -859,17 +890,32 @@ export default function App() {
     }
   }
 
+  // Derive the visible week and summary counts from the selected calendar week.
   const weekDates = useMemo(
     () => Array.from({ length: 7 }, (_, index) => addDays(calendarWeekStart, index)),
     [calendarWeekStart]
   );
   const weekEnd = weekDates[weekDates.length - 1];
 
+  const shiftsWithReportedProblems = useMemo(
+    () =>
+      new Set([
+        ...shifts.filter((shift) => shift.issueReport).map((shift) => shift.id),
+        ...shiftClockEvents
+          .filter((event) => event.action === 'issue_report')
+          .map((event) => event.shiftId),
+      ]),
+    [shifts, shiftClockEvents]
+  );
+
   const kpi = useMemo(() => {
     const weekShifts = shifts.filter((shift) => weekDates.includes(shift.date));
     const total = weekShifts.length;
     const exceptions = weekShifts.filter(
-      (s) => s.status === 'sick_leave' || s.status === 'open'
+      (shift) =>
+        shift.status === 'sick_leave' ||
+        shift.status === 'open' ||
+        shiftsWithReportedProblems.has(shift.id)
     ).length;
     const active = weekShifts.filter(
       (s) =>
@@ -879,13 +925,19 @@ export default function App() {
     ).length;
     const done = weekShifts.filter((s) => s.status === 'done').length;
     return { total, exceptions, active, done };
-  }, [shifts, weekDates]);
+  }, [shifts, weekDates, shiftsWithReportedProblems]);
 
+  // Apply role, week, and status filters before rendering shift cards.
   const visibleShifts = useMemo(() => {
     return shifts.filter((s) => {
       if (!weekDates.includes(s.date)) return false;
       if (!isManager && s.assignedWorkerId !== session?.user.id) return false;
-      if (filterTab === 'exceptions' && s.status !== 'sick_leave' && s.status !== 'open') {
+      if (
+        filterTab === 'exceptions' &&
+        s.status !== 'sick_leave' &&
+        s.status !== 'open' &&
+        !shiftsWithReportedProblems.has(s.id)
+      ) {
         return false;
       }
       if (
@@ -901,8 +953,9 @@ export default function App() {
       }
       return true;
     });
-  }, [shifts, filterTab, weekDates, isManager, session?.user.id]);
+  }, [shifts, filterTab, weekDates, isManager, session?.user.id, shiftsWithReportedProblems]);
 
+  // Keep the replacement panel and ranking in sync with the current shift data.
   const activeReplacementShift = useMemo(
     () => shifts.find((s) => s.id === replacementShiftId) ?? null,
     [shifts, replacementShiftId]
@@ -913,6 +966,16 @@ export default function App() {
     [activeReplacementShift, evaluateReplacementCandidates]
   );
 
+  // Use shifts as the authoritative source for the latest issue report shown to managers.
+  const currentIssueReports = useMemo(
+    () =>
+      shifts
+        .filter((shift) => shift.issueReport)
+        .sort((a, b) => (b.issueReportedAt ?? '').localeCompare(a.issueReportedAt ?? '')),
+    [shifts]
+  );
+
+  // An approved overtime assignment is allowed; invalid times and overlaps always block saving.
   const hasBlockingConflict =
     hasInvalidTimeRange ||
     (Boolean(newWorkerId) &&
@@ -920,6 +983,7 @@ export default function App() {
         (newShiftConflict.exceedsEightHours && !newOvertimeAllowed)));
   const hasAssignmentWarnings = Boolean(newWorkerId) && newShiftConflict.warnings.length > 0;
 
+  // Wait for auth restoration and the first profile load before choosing the app view.
   if (authLoading || (session && dataLoading && !profile)) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center text-slate-600">
@@ -928,6 +992,7 @@ export default function App() {
     );
   }
 
+  // Unauthenticated users see the Supabase login form.
   if (!session) {
     return (
       <div className="min-h-screen bg-slate-100 py-12 px-4">
@@ -941,6 +1006,7 @@ export default function App() {
     );
   }
 
+  // Explain how to complete the application profile when Auth succeeds without one.
   if (!profile) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center px-4">
@@ -966,7 +1032,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
-      {/* Yläpalkki */}
+      {/* Header: current identity, role, create-shift shortcut, and sign-out. */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -1019,7 +1085,7 @@ export default function App() {
             Jaetun datan lataaminen epäonnistui: {dataError}
           </div>
         )}
-        {/* KPI-avainluvut */}
+        {/* Weekly totals summarize exceptions, active work, and completed shifts. */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white rounded-xl border border-slate-200 p-4">
             <div className="text-xs font-medium text-slate-500">Viikon vuorot yhteensä</div>
@@ -1048,301 +1114,56 @@ export default function App() {
           </div>
         </section>
 
-        {/* Uuden siivousvuoron luonti & reaaliaikainen konfliktitarkistus */}
-        {isManager && showNewShiftForm && (
-          <section
-            ref={shiftFormRef}
-            className="scroll-mt-24 bg-white rounded-xl border border-blue-200 p-5 shadow-xs space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                {editingShiftId ? <Pencil className="w-4 h-4 text-blue-700" /> : <Plus className="w-4 h-4 text-blue-700" />}
-                {editingShiftId ? 'Muokkaa siivousvuoroa' : 'Uusi siivousvuoro'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowNewShiftForm(false);
-                  resetShiftForm();
-                }}
-                className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-              >
-                Sulje lomake
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveShift} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700">Kohteen / vuoron nimi</span>
-                  <input
-                    ref={shiftTitleInputRef}
-                    type="text"
-                    required
-                    list="existing-project-names"
-                    value={newTitle}
-                    onChange={(e) => setNewTitle(e.target.value)}
-                    placeholder="Valitse aiempi kohde tai kirjoita uusi"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <datalist id="existing-project-names">
-                    {existingProjectNames.map((name) => (
-                      <option key={name} value={name} />
-                    ))}
-                  </datalist>
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700">Kohteen osoite</span>
-                  <input
-                    type="text"
-                    required
-                    list="existing-shift-addresses"
-                    value={newAddress}
-                    onChange={(e) => setNewAddress(e.target.value)}
-                    placeholder="Valitse aiempi osoite tai kirjoita uusi"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <datalist id="existing-shift-addresses">
-                    {existingAddresses.map((address) => (
-                      <option key={address} value={address} />
-                    ))}
-                  </datalist>
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700">Päivämäärä</span>
-                  <input
-                    type="date"
-                    required
-                    value={newDate}
-                    onChange={(e) => setNewDate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700">Alkuaika</span>
-                  <input
-                    type="time"
-                    required
-                    value={newStartTime}
-                    onChange={(e) => setNewStartTime(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </label>
-
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700">Loppuaika</span>
-                  <input
-                    type="time"
-                    required
-                    value={newEndTime}
-                    onChange={(e) => setNewEndTime(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </label>
-
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                  <span className="block text-xs font-medium text-slate-700">
-                    Työaika (lasketaan ajoista)
-                  </span>
-                  <span className="block pt-1 text-sm font-semibold text-slate-900">
-                    {hasInvalidTimeRange
-                      ? 'Tarkista alku- ja loppuaika'
-                      : `${formatHours(calculatedShiftHours)} h`}
-                  </span>
-                </div>
-
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-700">Määrättävä työntekijä</span>
-                  <select
-                    value={newWorkerId}
-                    onChange={(e) => setNewWorkerId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="">Jätä avoimeksi</option>
-                    {workers.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name} ({formatHours(getWorkerHours(w.id, shifts, newDate, editingShiftId ?? undefined))}/8 h)
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              {hasInvalidTimeRange && (
-                <p role="alert" className="text-sm text-rose-700">
-                  Loppuajan tulee olla alkuaikaa myöhemmin samana päivänä.
-                </p>
-              )}
-
-              <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-                <input
-                  type="checkbox"
-                  checked={newOvertimeAllowed}
-                  onChange={(event) => setNewOvertimeAllowed(event.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  <span className="block font-semibold">Salli ylityö yli 8 tuntia päivässä</span>
-                  <span className="block text-xs">
-                    Vaatii hyväksynnän tälle vuorolle. Päällekkäisiä työaikoja ei sallita.
-                  </span>
-                </span>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700">Kommentti</span>
-                <textarea
-                  value={newShiftComment}
-                  onChange={(event) => setNewShiftComment(event.target.value)}
-                  maxLength={2000}
-                  rows={3}
-                  placeholder="Vuoroa koskeva lisätieto näkyy työnjohdolle ja vuoroon määrätylle siivoojalle."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
-              </label>
-
-              {/* Reaaliaikainen konfliktitarkistus */}
-              {newWorkerId && (
-                <div
-                  className={`rounded-lg border p-3 text-xs space-y-1 ${
-                    hasBlockingConflict
-                      ? 'bg-rose-50 border-rose-300 text-rose-900'
-                      : hasAssignmentWarnings
-                        ? 'bg-amber-50 border-amber-300 text-amber-950'
-                        : 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                  }`}
-                >
-                  <div className="font-semibold flex items-center gap-1.5">
-                    <ShieldAlert className="w-4 h-4" />
-                    Työaika valittuna päivänä vuoron jälkeen:{' '}
-                    {formatHours(newShiftConflict.dailyHoursAfter)} h
-                  </div>
-                  {hasAssignmentWarnings ? (
-                    <ul className="list-disc list-inside space-y-0.5">
-                      {newShiftConflict.warnings.map((warn) => (
-                        <li key={warn}>{warn}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <div>Ei päällekkäisyyksiä. Yli 8 h/päivä vaatii ylityöluvan.</div>
-                  )}
-                  {hasAssignmentWarnings && !hasBlockingConflict && (
-                    <div>
-                      Ylityö on hyväksytty tälle vuorolle; päällekkäisiä työaikoja ei sallita.
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="flex justify-end gap-2">
-                <button
-                  type="submit"
-                  disabled={busy || hasBlockingConflict}
-                  className="px-4 py-2 rounded-lg text-sm font-medium bg-blue-700 hover:bg-blue-800 text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  {editingShiftId ? 'Tallenna muutokset' : 'Luo siivousvuoro'}
-                </button>
-              </div>
-            </form>
-          </section>
-        )}
-
-        {/* Älykäs sijaishaku aktiiviselle poikkeamavuorolle */}
-        {isManager && activeReplacementShift && (
-          <section className="bg-white rounded-xl border border-rose-300 p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-rose-700">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Älykäs sijaishaku
-                </div>
-                <h2 className="text-base font-bold text-slate-900 mt-0.5">
-                  {activeReplacementShift.title} — {activeReplacementShift.address} (
-                  {activeReplacementShift.date}, {activeReplacementShift.startTime}–{activeReplacementShift.endTime},{" "}
-                  {formatHours(activeReplacementShift.hours)} h)
-                </h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Poissaolon syy: sairastuminen
-                  {activeReplacementShift.absentWorkerName
-                    ? ` (${activeReplacementShift.absentWorkerName})`
-                    : ''}{' '}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setReplacementShiftId(null)}
-                className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
-              >
-                Piilota sijaishaku
-              </button>
-            </div>
-
-            {replacementCandidates.length === 0 ? (
-              <div className="rounded-lg bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900">
-                Sopivaa sijaista ei löytynyt (päällekkäisyys tai 8 h päiväraja). Jos
-                ylityö on tarpeen, muokkaa vuoroa ja hyväksy ylityö valintaruudusta.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                {replacementCandidates.map((cand, idx) => (
-                  <div
-                    key={cand.worker.id}
-                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
-                      idx === 0
-                        ? 'border-emerald-400 bg-emerald-50/40'
-                        : 'border-slate-200 bg-slate-50/50'
-                    }`}
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm text-slate-900">
-                          {cand.worker.name}
-                        </span>
-                        <span
-                          title="Sijaisehdokkaan soveltuvuuspisteet – eivät euroja"
-                          className="text-xs font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800"
-                        >
-                          {cand.score} pistettä
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1">
-                        {cand.worker.qualifications.map((q) => (
-                          <span
-                            key={q}
-                            className="text-[11px] px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700"
-                          >
-                            {q}
-                          </span>
-                        ))}
-                      </div>
-
-                      <ul className="text-xs text-slate-600 space-y-1 pt-1">
-                        {cand.reasons.map((r) => (
-                          <li key={r}>• {r}</li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleAssignReplacement(activeReplacementShift.id, cand.worker.id)}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-                    >
-                      <UserCheck className="w-3.5 h-3.5" />
-                      Määritä sijaiseksi
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+        {isManager && (
+          <ManagerDashboard
+            shiftForm={{
+              visible: showNewShiftForm,
+              editingShiftId,
+              title: newTitle,
+              setTitle: setNewTitle,
+              address: newAddress,
+              setAddress: setNewAddress,
+              date: newDate,
+              setDate: setNewDate,
+              startTime: newStartTime,
+              setStartTime: setNewStartTime,
+              endTime: newEndTime,
+              setEndTime: setNewEndTime,
+              overtimeAllowed: newOvertimeAllowed,
+              setOvertimeAllowed: setNewOvertimeAllowed,
+              comment: newShiftComment,
+              setComment: setNewShiftComment,
+              workerId: newWorkerId,
+              setWorkerId: setNewWorkerId,
+              projectNames: existingProjectNames,
+              addresses: existingAddresses,
+              workers,
+              shifts,
+              getWorkerHours,
+              calculatedHours: calculatedShiftHours,
+              hasInvalidTimeRange,
+              conflict: newShiftConflict,
+              hasBlockingConflict,
+              hasWarnings: hasAssignmentWarnings,
+              busy,
+              onClose: () => {
+                setShowNewShiftForm(false);
+                resetShiftForm();
+              },
+              onSave: handleSaveShift,
+            }}
+            formRef={shiftFormRef}
+            titleInputRef={shiftTitleInputRef}
+            replacement={{
+              shift: activeReplacementShift,
+              candidates: replacementCandidates,
+              onHide: () => setReplacementShiftId(null),
+              onAssign: (shiftId, workerId) => {
+                void handleAssignReplacement(shiftId, workerId);
+              },
+            }}
+            formatHours={formatHours}
+          />
         )}
 
         <section className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1395,16 +1216,16 @@ export default function App() {
           </div>
         </section>
 
-        {/* Pääsisältö: Vuorolista + Sivupaneeli (Työaikakuormitus & Tapahtumaloki) */}
+        {/* Main dashboard: filtered shift calendar beside workload and activity panels. */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <section className="lg:col-span-2 space-y-4">
-            {/* Suodattimet */}
+            {/* Restrict the calendar to all, exception, active, or completed shifts. */}
             <div className="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap gap-1.5">
                 {(
                   [
                     { id: 'all', label: isManager ? 'Kaikki vuorot' : 'Omat vuorot' },
-                    { id: 'exceptions', label: 'Poikkeamat / Avoimet' },
+                    { id: 'exceptions', label: `Poikkeamat / Avoimet (${kpi.exceptions})` },
                     { id: 'active', label: 'Aktiiviset' },
                     { id: 'done', label: 'Valmiit' },
                   ] as const
@@ -1426,7 +1247,7 @@ export default function App() {
 
             </div>
 
-            {/* Vuorokortit */}
+            {/* Group visible shifts by day and render their role-specific controls. */}
             <div className="space-y-3">
               {weekDates.map((date) => {
                 const dayShifts = visibleShifts.filter((shift) => shift.date === date);
@@ -1596,61 +1417,22 @@ export default function App() {
                                     </button>
                                   )}
 
-                                  {!isManager &&
-                                    isOwnShift &&
-                                    shift.status === 'assigned' &&
-                                    !shift.startedAt &&
-                                    (
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleMarkOnTheWay(shift)}
-                                        disabled={busy}
-                                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3 py-1.5 text-xs font-medium text-violet-900 hover:bg-violet-100 disabled:opacity-50"
-                                      >
-                                        <MapPin className="h-3.5 w-3.5" />
-                                        Olen matkalla
-                                      </button>
-                                    )}
-
-                                  {!isManager &&
-                                    isOwnShift &&
-                                    (shift.status === 'assigned' ||
-                                      shift.status === 'on_the_way' ||
-                                      shift.status === 'in_progress') &&
-                                    (shift.status === 'in_progress' ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleShiftClockAction(
-                                            shift,
-                                            shift.pausedAt ? 'resume' : 'pause'
-                                          )
-                                        }
-                                        disabled={busy}
-                                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 ${
-                                          shift.pausedAt
-                                            ? 'bg-blue-700 hover:bg-blue-800'
-                                            : 'bg-amber-600 hover:bg-amber-700'
-                                        }`}
-                                      >
-                                        {shift.pausedAt ? (
-                                          <Play className="h-3.5 w-3.5" />
-                                        ) : (
-                                          <Pause className="h-3.5 w-3.5" />
-                                        )}
-                                        {shift.pausedAt ? 'Jatka työtä' : 'Keskeytä työ'}
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleShiftClockAction(shift, 'start')}
-                                        disabled={busy}
-                                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                                      >
-                                        <Play className="h-3.5 w-3.5" />
-                                        Aloita vuoro
-                                      </button>
-                                    ))}
+                                  {!isManager && isOwnShift && (
+                                    <CleanerShiftActions
+                                      shift={shift}
+                                      busy={busy}
+                                      onMarkOnTheWay={(target) => {
+                                        void handleMarkOnTheWay(target);
+                                      }}
+                                      onClockAction={(target, action) => {
+                                        void handleShiftClockAction(target, action);
+                                      }}
+                                      onOpenIssueForm={() => {
+                                        setIssueFormShiftId(shift.id);
+                                        setIssueDraft(shift.issueReport ?? '');
+                                      }}
+                                    />
+                                  )}
 
                                   {isManager && (
                                     <>
@@ -1744,23 +1526,6 @@ export default function App() {
                                     </>
                                   )}
 
-                                  {!isManager &&
-                                    isOwnShift &&
-                                  (shift.status === 'assigned' ||
-                                    shift.status === 'on_the_way' ||
-                                    shift.status === 'in_progress') && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setIssueFormShiftId(shift.id);
-                                        setIssueDraft(shift.issueReport ?? '');
-                                      }}
-                                      className="inline-flex items-center gap-1.5 rounded-lg border border-orange-300 bg-orange-50 px-3 py-1.5 text-xs font-medium text-orange-900 hover:bg-orange-100"
-                                    >
-                                      <MessageSquareWarning className="h-3.5 w-3.5" />
-                                      Ilmoita ongelmasta
-                                    </button>
-                                  )}
                                 </div>
                               </div>
 
@@ -1773,44 +1538,19 @@ export default function App() {
                                 </div>
                               )}
 
-                              {issueFormShiftId === shift.id && (
-                                <form
-                                  onSubmit={(event) => {
-                                    event.preventDefault();
-                                    void handleReportIssue(shift.id);
+                              {!isManager && isOwnShift && (
+                                <CleanerIssueReportForm
+                                  shiftId={shift.id}
+                                  open={issueFormShiftId === shift.id}
+                                  busy={busy}
+                                  draft={issueDraft}
+                                  setDraft={setIssueDraft}
+                                  onCancel={() => {
+                                    setIssueFormShiftId(null);
+                                    setIssueDraft('');
                                   }}
-                                  className="space-y-2 border-t border-slate-100 pt-3"
-                                >
-                                  <label className="block space-y-1">
-                                    <span className="text-xs font-medium text-slate-700">
-                                      Kuvaile vuoron ongelma työnjohdolle
-                                    </span>
-                                    <textarea
-                                      required
-                                      maxLength={2000}
-                                      rows={3}
-                                      value={issueDraft}
-                                      onChange={(event) => setIssueDraft(event.target.value)}
-                                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                                    />
-                                  </label>
-                                  <div className="flex justify-end gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => setIssueFormShiftId(null)}
-                                      className="rounded-lg px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100"
-                                    >
-                                      Peruuta
-                                    </button>
-                                    <button
-                                      type="submit"
-                                      disabled={busy || !issueDraft.trim()}
-                                      className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 disabled:opacity-50"
-                                    >
-                                      Lähetä ilmoitus
-                                    </button>
-                                  </div>
-                                </form>
+                                  onSubmit={handleReportIssue}
+                                />
                               )}
                             </div>
                           );
@@ -1823,7 +1563,7 @@ export default function App() {
             </div>
           </section>
 
-          {/* Sivupaneeli: Työntekijöiden työaikakuormitus & Reaaliaikainen tapahtumaloki */}
+          {/* Side panel: cleaner workload and the shared realtime activity log. */}
           <aside className="space-y-6">
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
               <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
@@ -1890,18 +1630,64 @@ export default function App() {
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
               <h2 className="text-sm font-semibold text-slate-900">Reaaliaikainen tapahtumaloki</h2>
               <ul className="space-y-2.5 text-xs max-h-96 overflow-y-auto pr-1">
+                {currentIssueReports.map((shift) => {
+                  const reporterName =
+                    workers.find((worker) => worker.id === shift.issueReportedBy)?.name ??
+                    (shift.issueReportedBy === session.user.id
+                      ? profile.full_name
+                      : undefined) ??
+                    'Siivooja';
+
+                  return (
+                    <li
+                      key={`issue-report-${shift.id}`}
+                      className="space-y-0.5 rounded-lg border border-orange-100 bg-orange-50 p-2.5"
+                    >
+                      {shift.issueReportedAt && (
+                        <div className="text-[11px] font-mono text-slate-400">
+                          {new Date(shift.issueReportedAt).toLocaleString('fi-FI', {
+                            dateStyle: 'short',
+                            timeStyle: 'short',
+                          })}
+                        </div>
+                      )}
+                      <div className="text-slate-700 leading-relaxed">
+                        <strong>Ongelma ilmoitettu</strong> – {reporterName}: {shift.title}
+                      </div>
+                      <p className="whitespace-pre-wrap text-slate-700">{shift.issueReport}</p>
+                    </li>
+                  );
+                })}
                 {shiftClockEvents.map((entry) => {
                   const actorName =
                     workers.find((worker) => worker.id === entry.actorId)?.name ??
                     (entry.actorId === session.user.id ? profile?.full_name : undefined) ??
                     'Siivooja';
-                  const shiftTitle =
-                    shifts.find((shift) => shift.id === entry.shiftId)?.title ?? 'Vuoro';
+                  const shift = shifts.find((item) => item.id === entry.shiftId);
+                  const shiftTitle = shift?.title ?? 'Vuoro';
+                  const duplicatesCurrentIssueReport =
+                    Boolean(
+                      shift?.issueReport &&
+                        entry.action === 'issue_report' &&
+                        entry.actorId === shift.issueReportedBy &&
+                        (!entry.details || entry.details === shift.issueReport)
+                    );
+                  const isIssueReport =
+                    entry.action === 'issue_report' || Boolean(entry.details);
+                  const issueDetails =
+                    entry.details ??
+                    (entry.action === 'issue_report' ? shift?.issueReport : undefined);
+
+                  if (duplicatesCurrentIssueReport) return null;
 
                   return (
                     <li
                       key={`clock-${entry.id}`}
-                      className="p-2.5 rounded-lg bg-indigo-50 border border-indigo-100 space-y-0.5"
+                      className={`p-2.5 rounded-lg border space-y-0.5 ${
+                        isIssueReport
+                          ? 'bg-orange-50 border-orange-100'
+                          : 'bg-indigo-50 border-indigo-100'
+                      }`}
                     >
                       <div className="text-[11px] font-mono text-slate-400">
                         {new Date(entry.createdAt).toLocaleString('fi-FI', {
@@ -1910,8 +1696,19 @@ export default function App() {
                         })}
                       </div>
                       <div className="text-slate-700 leading-relaxed">
-                        {actorName} {SHIFT_CLOCK_ACTION_LABELS[entry.action]}: {shiftTitle}
+                        {isIssueReport ? (
+                          <>
+                            <strong>Ongelma ilmoitettu</strong> – {actorName}: {shiftTitle}
+                          </>
+                        ) : (
+                          <>
+                            {actorName} {SHIFT_CLOCK_ACTION_LABELS[entry.action]}: {shiftTitle}
+                          </>
+                        )}
                       </div>
+                      {issueDetails && (
+                        <p className="whitespace-pre-wrap text-slate-700">{issueDetails}</p>
+                      )}
                     </li>
                   );
                 })}

@@ -7,8 +7,9 @@ export default function LoginForm() {
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
 
-  async function handleSubmit(e: FormEvent<HTMLFormElement>): Promise<void> {
-    e.preventDefault();
+  // Authenticate against the isolated Supabase demo project.
+  async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
     setErrorMsg('');
     setSubmitting(true);
 
@@ -18,9 +19,7 @@ export default function LoginForm() {
         password,
       });
 
-      if (error) {
-        setErrorMsg(error.message);
-      }
+      if (error) setErrorMsg(error.message);
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : 'Kirjautuminen epäonnistui.');
     } finally {
@@ -30,13 +29,13 @@ export default function LoginForm() {
 
   return (
     <form
-      onSubmit={(e) => void handleSubmit(e)}
+      onSubmit={(event) => void handleSubmit(event)}
       className="max-w-sm mx-auto mt-12 bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-4"
     >
       <div>
         <h2 className="text-lg font-semibold text-slate-900">Kirjaudu sisään</h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Siivousvuorojen toiminnanohjaus (Manager / Cleaner)
+          Siivousvuorojen toiminnanohjaus (Työnjohto / Siivooja)
         </p>
       </div>
 
@@ -47,7 +46,7 @@ export default function LoginForm() {
           required
           autoComplete="email"
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
+          onChange={(event) => setEmail(event.target.value)}
           placeholder="demo@example.com"
           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
         />
@@ -60,7 +59,7 @@ export default function LoginForm() {
           required
           autoComplete="current-password"
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={(event) => setPassword(event.target.value)}
           placeholder="••••••••"
           className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
         />

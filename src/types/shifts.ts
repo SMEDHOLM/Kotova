@@ -10,7 +10,7 @@ export type ShiftStatus =
   | 'in_progress'
   | 'done';
 export type ShiftClockAction = 'start' | 'pause' | 'resume';
-export type ShiftClockEventAction = ShiftClockAction | 'on_the_way';
+export type ShiftClockEventAction = ShiftClockAction | 'on_the_way' | 'issue_report';
 
 export type FilterTab = 'all' | 'exceptions' | 'active' | 'done';
 
@@ -41,6 +41,7 @@ export interface Shift {
   absentWorkerName?: string;
   issueReport?: string;
   issueReportedBy?: string;
+  issueReportedAt?: string;
   startedAt: string | null;
   pausedAt: string | null;
   status: ShiftStatus;
@@ -51,6 +52,7 @@ export interface ShiftClockEvent {
   shiftId: string;
   actorId: string;
   action: ShiftClockEventAction;
+  details: string | null;
   createdAt: string;
 }
 

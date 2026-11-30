@@ -96,6 +96,7 @@ export interface Database {
           shift_id: string;
           actor_id: string;
           action: ShiftClockEventAction;
+          details: string | null;
           created_at: string;
         };
         Insert: {
@@ -103,6 +104,7 @@ export interface Database {
           shift_id: string;
           actor_id: string;
           action?: ShiftClockEventAction;
+          details?: string | null;
           created_at?: string;
         };
         Update: {
@@ -110,6 +112,7 @@ export interface Database {
           shift_id?: string;
           actor_id?: string;
           action?: ShiftClockEventAction;
+          details?: string | null;
           created_at?: string;
         };
         Relationships: [];

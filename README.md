@@ -1,23 +1,39 @@
-# React + TypeScript + Vite
+# Kotova Shift Manager
 
-## Shared manager and cleaner accounts
+Kotova is a browser demo for planning cleaning shifts and coordinating daily work. A manager can
+create and assign shifts, check workload and find replacements. A cleaner can view assigned
+shifts, record work-clock actions, report an absence or submit a problem. Problem reports are
+stored in the shift activity log and appear in **Poikkeamat / Avoimet** with an updated count.
 
-The app authenticates with Supabase and stores dated shifts in the shared `public.shifts` table.
-Managers can view, create, edit, assign, and delete shifts. Cleaners can view only shifts assigned
-to their account, report sick leave or a shift problem, and mark their shifts completed. The
-dashboard includes a navigable weekly calendar. Overtime above 8 hours per day requires the
-manager to enable overtime approval on the shift. Overlapping assigned shifts are rejected and
-flagged for correction. Shift duration is calculated automatically from its same-day start and
-end times, without subtracting breaks; existing durations are recalculated when the migration
-runs. Managers can change shift status; cleaners can mark an assigned shift as on the way, then
-start, pause, and resume their work. Starting sets the status to in progress; pausing and resuming
-are logged without calculating elapsed time. These actions appear in the shared event log for the
-cleaner and manager. When creating a shift, managers can select project names and addresses from
-existing shifts or enter new ones. Managers can add a shift comment visible to the manager and
-assigned cleaner.
+The app uses Supabase for authentication, shared persistence and realtime updates. Use a separate
+Supabase project for this demo. All accounts, locations and shifts must be fictional; do not
+connect the app to a real company system or use personal or confidential data.
 
-1. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in your local `.env.local` file.
-2. In the Supabase SQL Editor, run these migrations in order:
+## Requirements
+
+- Node.js compatible with Vite 8 and npm
+- A Supabase project created only for this demo
+- Demo Auth users with matching rows in `public.profiles`
+
+## Local setup
+
+1. Install dependencies:
+
+   ```sh
+   npm install
+   ```
+
+2. Create `.env.local` in the project root with the Supabase project URL and public anon key:
+
+   ```dotenv
+   VITE_SUPABASE_URL=https://YOUR_DEMO_PROJECT.supabase.co
+   VITE_SUPABASE_ANON_KEY=YOUR_DEMO_PROJECT_ANON_KEY
+   ```
+
+   Never use a service-role key in the browser or commit `.env.local`.
+
+3. Apply the migrations to the demo project, in this order:
+
    - [`supabase/migrations/20261129170000_shared_shift_sessions.sql`](./supabase/migrations/20261129170000_shared_shift_sessions.sql)
    - [`supabase/migrations/20261129192300_cleaner_shift_time_tracking.sql`](./supabase/migrations/20261129192300_cleaner_shift_time_tracking.sql)
    - [`supabase/migrations/20261129194600_shift_clock_event_log.sql`](./supabase/migrations/20261129194600_shift_clock_event_log.sql)
@@ -25,93 +41,72 @@ assigned cleaner.
    - [`supabase/migrations/20261129204000_allow_on_the_way_status.sql`](./supabase/migrations/20261129204000_allow_on_the_way_status.sql)
    - [`supabase/migrations/20261129205000_add_in_progress_shift_status.sql`](./supabase/migrations/20261129205000_add_in_progress_shift_status.sql)
    - [`supabase/migrations/20261129210000_start_shift_sets_in_progress.sql`](./supabase/migrations/20261129210000_start_shift_sets_in_progress.sql)
-   The first migration removes the unused `district` columns from `profiles` and `shifts`; any
-   values stored in those columns will be deleted.
-3. Ensure each Supabase Auth user has a matching `public.profiles` row. The profile `id` must
-   equal the Auth user ID, and `role` must be `manager` or `cleaner`.
-4. Ensure manager and cleaner profiles use their own Auth user IDs and correct roles.
-5. Sign in as the manager, create and assign a dated shift. It appears in that week's calendar;
-   the cleaner sees only their own assigned shifts, and manager-visible reports/status changes
-   update in realtime.
-6. Optionally run [`supabase/seed-december-2026.sql`](./supabase/seed-december-2026.sql) to add
-   one example shift for each day in December 2026, distributed across the five cleaner accounts.
-   Ensure those cleaner profiles exist first. Re-running the seed does not duplicate rows and
-   assigns any matching example shifts that are still open and unassigned.
+   - [`supabase/migrations/20261130121800_realtime_issue_report_events.sql`](./supabase/migrations/20261130121800_realtime_issue_report_events.sql)
 
-To test both accounts simultaneously, use separate browser profiles (or a normal window and a
-private window). Supabase keeps a session per browser profile, so signing out is required before
-switching accounts in the same profile.
+   The first migration removes the unused `district` columns from `profiles` and `shifts`. This
+   deletes any values stored in those columns; use a new demo project rather than a production
+   database.
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+4. Create fictional users in Supabase Auth, for example `manager@kotova.test` and
+   `cleaner1@kotova.test`. Add a `public.profiles` row for each user. The profile `id` must match
+   the Auth user ID; set `role` to `manager` or `cleaner`, and provide cleaner qualifications.
+   Choose demo-only passwords in Supabase Auth; credentials are not embedded in this source.
+5. Start the development server:
 
-Currently, two official plugins are available:
+   ```sh
+   npm run dev
+   ```
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+   Sign in with a manager and cleaner in separate browser profiles to try both roles at once.
 
-## React Compiler
+Optionally run [`supabase/seed-december-2026.sql`](./supabase/seed-december-2026.sql) to add
+fictional shifts for December 2026. The seed references five cleaner profile UUIDs directly; make
+sure they match the demo cleaner users, or update those IDs in the seed before running it.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Features and workflows
 
-## Expanding the ESLint configuration
+- **Manager:** create, assign, edit and delete shifts; view a weekly calendar; update shift status;
+  inspect workload and find replacement workers.
+- **Cleaner:** view assigned shifts; report an absence or a problem; mark travel status; start,
+  pause, resume and complete work.
+- **Scheduling checks:** same-day shift duration is calculated automatically; overlapping
+  assignments are blocked; more than eight hours in a day requires explicit overtime approval.
+- **Problem reporting:** the report text is stored on the shift and as an `issue_report` activity
+  event. Managers see it in the shift card, at the top of the activity log and in the exception
+  filter/count.
+- **Realtime:** changes to shifts, profiles and activity events refresh connected dashboards
+  without reloading the page. A successful action also refreshes its initiating dashboard.
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+## Realtime and access control
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+The migrations add the relevant tables to the `supabase_realtime` publication. Confirm that
+Realtime is enabled for `shifts`, `profiles` and `shift_clock_events` in the demo project.
+Database row-level security limits which profiles, shifts and events each role can read or change.
+Database functions validate cleaner status changes, work-clock transitions and problem reports.
+The browser uses only the public anon key; Supabase Auth, RLS policies and database functions are
+the authorization boundary.
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+## Project structure
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```text
+src/
+  App.tsx                    Authentication, data loading, realtime and shared dashboard state
+  components/
+    ManagerDashboard.tsx     Manager shift form and replacement search
+    CleanerShiftActions.tsx  Cleaner work controls and problem-report form
+  LoginForm.tsx              Supabase email/password sign-in
+  supabaseClient.ts          Supabase client and TypeScript database types
+  types/shifts.ts            Shared application types
+supabase/
+  migrations/                Schema, row-level security and workflow functions
+  seed-december-2026.sql     Optional fictional example shifts
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+## Development commands
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```sh
+npm run dev       # Start Vite in development mode
+npm run build     # Type-check and create a production build
+npm run lint      # Run ESLint
+npm run preview   # Serve the production build locally
 ```
